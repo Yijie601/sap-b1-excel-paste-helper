@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SapB1ExcelHelper.Models;
 using SapB1ExcelHelper.Services;
+using SapB1ExcelHelper.Services.Sap;
 
 namespace SapB1ExcelHelper;
 
@@ -9,11 +10,11 @@ public sealed class MainForm : Form
     private const int HotkeyId = 0xB101;
 
     private readonly ExcelClipboardParser _parser = new();
-    private readonly CalibrationService _calibrationService = new();
+    private readonly SupplierChoiceStore _supplierChoices = new();
     private readonly HotkeySettingsService _hotkeySettingsService = new();
     private readonly UpdateService _updateService = new();
     private readonly UpdateStateService _updateStateService = new();
-    private readonly SapAutomationService _automationService;
+    private readonly SapUiApiService _sapService;
     private readonly NotifyIcon _trayIcon;
     private readonly Label _subtitleLabel;
     private readonly Label _statusLabel;
@@ -26,13 +27,13 @@ public sealed class MainForm : Form
 
     private HotkeyDefinition _hotkey;
     private InvoiceClipboardData? _preparedInvoice;
-    private CalibrationForm? _calibrationForm;
     private string _lastValidationError = "Copy Excel columns B:N first.";
     private uint _lastClipboardSequence;
     private int _clipboardValidationRevision;
     private CancellationTokenSource? _clipboardValidationCancellation;
     private CancellationTokenSource? _runCancellation;
-    private bool _needsFreshCopy;
+    private string? _lastFilledDocument;
+    private DateTime _lastFilledAt;
     private bool _automationRunning;
     private bool _allowExit;
     private bool _hotkeyRegistered;
@@ -41,7 +42,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        _automationService = new SapAutomationService(() => Handle);
+        _sapService = new SapUiApiService(_supplierChoices);
         _hotkey = _hotkeySettingsService.Load();
 
         Text = "SAP B1 Excel Helper";
@@ -96,7 +97,7 @@ public sealed class MainForm : Form
         };
         _modeLabel = new Label
         {
-            Text = "Mode: One F8 • 0.8s paste interval",
+            Text = "Mode: SAP UI API • every value read back",
             AutoSize = true,
             ForeColor = Color.FromArgb(85, 91, 101),
             Location = new Point(22, 92)
@@ -124,8 +125,8 @@ public sealed class MainForm : Form
         var hotkeyButton = CreateButton("Hotkey Settings", 210, 278, 180);
         hotkeyButton.Click += (_, _) => OpenHotkeySettings();
 
-        var calibrationButton = CreateButton("Calibration", 400, 278, 192);
-        calibrationButton.Click += (_, _) => OpenCalibration();
+        var suppliersButton = CreateButton("Remembered Suppliers", 400, 278, 192);
+        suppliersButton.Click += (_, _) => OpenSupplierChoices();
 
         var logsButton = CreateButton("Open Logs", 30, 332, 170);
         logsButton.Click += (_, _) => OpenFolder(AppPaths.LogsDirectory);
@@ -139,18 +140,18 @@ public sealed class MainForm : Form
         Controls.AddRange(new Control[]
         {
             header, _subtitleLabel, statusPanel, _runButton,
-            hotkeyButton, calibrationButton, logsButton, _updateButton, minimizeButton
+            hotkeyButton, suppliersButton, logsButton, _updateButton, minimizeButton
         });
 
         var trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Open", null, (_, _) => RestoreFromTray());
         _trayRunItem = new ToolStripMenuItem(string.Empty, null, async (_, _) => await RunAutomationAsync());
         trayMenu.Items.Add(_trayRunItem);
-        trayMenu.Items.Add("Calibration", null, (_, _) => OpenCalibration());
+        trayMenu.Items.Add("Remembered Suppliers...", null, (_, _) => OpenSupplierChoices());
         trayMenu.Items.Add("Hotkey Settings...", null, (_, _) => OpenHotkeySettings());
         trayMenu.Items.Add("Check for Updates", null, async (_, _) => await CheckForUpdatesAsync(userInitiated: true));
         trayMenu.Items.Add("Open Log", null, (_, _) => OpenFolder(AppPaths.LogsDirectory));
-        trayMenu.Items.Add("Stop Paste", null, (_, _) => _runCancellation?.Cancel());
+        trayMenu.Items.Add("Stop", null, (_, _) => _runCancellation?.Cancel());
         trayMenu.Items.Add("Open Data Folder", null, (_, _) => OpenFolder(AppPaths.DataDirectory));
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
@@ -295,7 +296,6 @@ public sealed class MainForm : Form
             var invoice = _parser.Parse(clipboard.Text);
             _preparedInvoice = invoice;
             _lastClipboardSequence = clipboard.Sequence;
-            _needsFreshCopy = false;
             _lastValidationError = string.Empty;
             SetReady(invoice);
             return true;
@@ -329,14 +329,6 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_calibrationForm is { IsDisposed: false })
-        {
-            _calibrationForm.Show();
-            _calibrationForm.Activate();
-            ShowError("Finish and save Calibration before running the SAP paste.");
-            return;
-        }
-
         _clipboardValidationCancellation?.Cancel();
         ++_clipboardValidationRevision;
         _automationRunning = true;
@@ -345,7 +337,6 @@ public sealed class MainForm : Form
         using var cancellation = new CancellationTokenSource();
         _runCancellation = cancellation;
         InvoiceClipboardData? invoice = null;
-        var runStarted = false;
         var started = Stopwatch.StartNew();
 
         try
@@ -364,84 +355,68 @@ public sealed class MainForm : Form
                 }
             }
 
-            if (_needsFreshCopy)
-            {
-                MessageBox.Show("This copy was already used. Check SAP, then copy Excel B:N again for the next run.",
-                    "Check SAP first", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            var calibration = _calibrationService.Load();
-            if (!calibration.IsComplete)
-            {
-                ShowError($"Capture these SAP positions in Calibration first:\r\n\r\n{string.Join(", ", calibration.MissingFields)}");
-                return;
-            }
-
             invoice = _preparedInvoice!;
-            SetWorking("Starting five-step SAP paste...");
-            if (Visible)
+            if (!ConfirmRefill(invoice))
             {
-                MinimizeToTray();
-                await Task.Delay(250, cancellation.Token);
+                SetReady(invoice, $"{invoice.DocumentNumber} was not filled again.");
+                return;
             }
 
-            runStarted = true;
-            _needsFreshCopy = true;
-            var result = await _automationService.RunAllAsync(
-                invoice,
-                calibration,
-                _lastClipboardSequence,
-                new Progress<string>(message =>
+            SetWorking("Connecting to SAP...");
+            var progress = new Progress<SapWriteProgress>(update =>
+            {
+                if (!_automationRunning || IsDisposed || Disposing)
                 {
-                    if (_automationRunning && !IsDisposed && !Disposing)
-                    {
-                        SetWorking(message);
-                    }
-                }),
-                cancellation.Token);
+                    return;
+                }
 
-            AppLogger.Success(
-                invoice.SupplierName,
-                invoice.DocumentNumber,
-                result.ItemRows,
-                result.Duration);
+                SetWorking(update.Message);
+                if (update.NeedsUser)
+                {
+                    _trayIcon.ShowBalloonTip(10000, "Choose the supplier in SAP", update.Message, ToolTipIcon.Info);
+                }
+            });
+
+            AppLogger.Detail(
+                $"RUN {invoice.DocumentNumber}: supplier \"{invoice.SupplierName}\", {invoice.Items.Count} item row(s), date {invoice.SapDate}");
+            var result = await _sapService.WriteAsync(invoice, progress, cancellation.Token);
+            AppLogger.Success(invoice.SupplierName, invoice.DocumentNumber, result.ItemRows, result.Duration);
+            _lastFilledDocument = invoice.DocumentNumber;
+            _lastFilledAt = DateTime.Now;
             if (IsDisposed || Disposing)
             {
                 return;
             }
-            SetReady(invoice, $"Pasted in {result.Duration.TotalSeconds:0.00}s — check SAP; copy B:N again for the next run.");
+
+            SetReady(invoice,
+                $"Filled and checked in {result.Duration.TotalSeconds:0.0}s ({result.SupplierCode}). Review SAP, then click Add.");
             ShowSuccess(invoice, result);
         }
         catch (OperationCanceledException)
         {
+            started.Stop();
+            AppLogger.Failure(invoice?.SupplierName, invoice?.DocumentNumber, invoice?.Items.Count ?? 0,
+                started.Elapsed, "Stopped by the user.");
             if (!IsDisposed && !Disposing)
             {
-                SetNotReady("Paste stopped. Check SAP before copying B:N again.", keepInvoice: true);
+                SetStopped("Stopped. The SAP invoice may be partly filled: check it before Add.");
             }
         }
         catch (Exception exception)
         {
             started.Stop();
-            AppLogger.Failure(
-                invoice?.SupplierName,
-                invoice?.DocumentNumber,
-                invoice?.Items.Count ?? 0,
-                started.Elapsed,
-                exception.Message);
+            var expected = exception is SapWriteException or SapConnectionException or SapUiException;
+            AppLogger.Failure(invoice?.SupplierName, invoice?.DocumentNumber, invoice?.Items.Count ?? 0,
+                started.Elapsed, expected ? exception.Message : exception.ToString());
             if (!IsDisposed && !Disposing)
             {
-                SetNotReady($"Stopped: {exception.Message}", keepInvoice: true);
-                ShowError(exception.Message);
+                var message = expected ? exception.Message : $"Unexpected error: {exception.Message}";
+                SetStopped(message);
+                ShowError(message);
             }
         }
         finally
         {
-            if (runStarted)
-            {
-                _lastClipboardSequence = _automationService.LastClipboardSequence;
-            }
-
             _runCancellation = null;
             _automationRunning = false;
             if (!IsDisposed)
@@ -469,7 +444,7 @@ public sealed class MainForm : Form
             {
                 _trayIcon.ShowBalloonTip(1800,
                     "Update check",
-                    "Wait for the current SAP paste to finish before checking for updates.",
+                    "Wait for the current SAP fill to finish before checking for updates.",
                     ToolTipIcon.Info);
             }
 
@@ -577,9 +552,30 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// After Add, SAP shows a new empty A/P Invoice, so a second hotkey press
+    /// would pass every SAP check and create a duplicate. Ask first.
+    /// </summary>
+    private bool ConfirmRefill(InvoiceClipboardData invoice)
+    {
+        if (!string.Equals(invoice.DocumentNumber, _lastFilledDocument, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var answer = MessageBox.Show(
+            $"{invoice.DocumentNumber} was already filled into SAP at {_lastFilledAt:HH:mm}.\r\n\r\n" +
+            "Fill it again into the active A/P Invoice? Choose No if it was already added.",
+            "Fill the same invoice again?",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        return answer == DialogResult.Yes;
+    }
+
     private void SetReady(InvoiceClipboardData invoice, string? detail = null)
     {
-        _statusLabel.Text = _needsFreshCopy ? "● Finished — copy B:N again" : "● Ready";
+        _statusLabel.Text = "● Ready";
         _statusLabel.ForeColor = Color.FromArgb(22, 125, 72);
         if (detail is not null)
         {
@@ -604,6 +600,15 @@ public sealed class MainForm : Form
         _invoiceLabel.Text = message;
     }
 
+    private void SetStopped(string message)
+    {
+        // Keep the prepared invoice: after checking SAP the user can open a new
+        // A/P Invoice and run the same copy again.
+        _statusLabel.Text = "● Stopped — check SAP";
+        _statusLabel.ForeColor = Color.FromArgb(177, 63, 48);
+        _invoiceLabel.Text = message;
+    }
+
     private void SetWorking(string message)
     {
         _statusLabel.Text = "● Working";
@@ -611,10 +616,11 @@ public sealed class MainForm : Form
         _invoiceLabel.Text = message;
     }
 
-    private void ShowSuccess(InvoiceClipboardData invoice, AutomationResult result)
+    private void ShowSuccess(InvoiceClipboardData invoice, SapWriteResult result)
     {
         _trayIcon.BalloonTipTitle = $"✓ {invoice.DocumentNumber}";
-        _trayIcon.BalloonTipText = $"{result.ItemRows} item row(s) pasted in {result.Duration.TotalSeconds:0.00}s. Check SAP before Add.";
+        _trayIcon.BalloonTipText =
+            $"{result.SupplierCode} {result.SupplierName}: {result.ItemRows} item row(s) filled and checked in {result.Duration.TotalSeconds:0.0}s. Review SAP, then click Add.";
         _trayIcon.BalloonTipIcon = ToolTipIcon.Info;
         _trayIcon.ShowBalloonTip(1800);
     }
@@ -625,30 +631,17 @@ public sealed class MainForm : Form
         MessageBoxButtons.OK,
         MessageBoxIcon.Error);
 
-    private void OpenCalibration()
+    private void OpenSupplierChoices()
     {
-        if (_automationRunning)
+        using var form = new SupplierChoicesForm(_supplierChoices);
+        if (Visible)
         {
-            return;
+            form.ShowDialog(this);
         }
-
-        if (_calibrationForm is { IsDisposed: false })
+        else
         {
-            _calibrationForm.Show();
-            _calibrationForm.Activate();
-            return;
+            form.ShowDialog();
         }
-
-        var form = new CalibrationForm(_calibrationService);
-        _calibrationForm = form;
-        form.FormClosed += (_, _) =>
-        {
-            if (ReferenceEquals(_calibrationForm, form))
-            {
-                _calibrationForm = null;
-            }
-        };
-        form.Show(this);
     }
 
     private void OpenHotkeySettings()
@@ -657,7 +650,7 @@ public sealed class MainForm : Form
         {
             _trayIcon.ShowBalloonTip(1800,
                 "Hotkey settings",
-                "Wait for the current SAP paste to finish before changing the hotkey.",
+                "Wait for the current SAP fill to finish before changing the hotkey.",
                 ToolTipIcon.Info);
             return;
         }
@@ -726,7 +719,7 @@ public sealed class MainForm : Form
     private void RefreshHotkeyText()
     {
         var hotkeyText = _hotkey.DisplayText;
-        _subtitleLabel.Text = $"Copy Excel B:N, switch to SAP AP Invoice, then press {hotkeyText} once.";
+        _subtitleLabel.Text = $"Copy Excel B:N, open a new A/P Invoice in SAP, then press {hotkeyText}.";
         _hotkeyLabel.Text = $"Hotkey: {hotkeyText}";
         _runButton.Text = $"Run Now ({hotkeyText})";
         _trayRunItem.Text = $"Run Now ({hotkeyText})";
@@ -752,11 +745,6 @@ public sealed class MainForm : Form
 
     private void RestoreFromTray()
     {
-        if (_automationRunning)
-        {
-            return;
-        }
-
         ShowInTaskbar = true;
         Show();
         WindowState = FormWindowState.Normal;
@@ -767,10 +755,19 @@ public sealed class MainForm : Form
     {
         if (_automationRunning)
         {
-            _runCancellation?.Cancel();
-            return;
+            var answer = MessageBox.Show(
+                "The helper is filling SAP. Stop and exit? The A/P Invoice stays partly filled: check it before Add.",
+                "SAP B1 Excel Helper",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes)
+            {
+                return;
+            }
         }
 
+        // Closing cancels a run; a SAP call that hangs is abandoned after a few seconds.
         _allowExit = true;
         _trayIcon.Visible = false;
         Close();
@@ -787,12 +784,7 @@ public sealed class MainForm : Form
         }
 
         _runCancellation?.Cancel();
-
-        if (_calibrationForm is { IsDisposed: false })
-        {
-            _calibrationForm.Close();
-        }
-
+        _sapService.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
     }

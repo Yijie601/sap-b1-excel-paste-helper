@@ -10,22 +10,12 @@ public static class AppLogger
     public static void Success(string supplier, string documentNumber, int rows, TimeSpan duration) =>
         Write("SUCCESS", supplier, documentNumber, rows, duration, null, null);
 
-    public static void StepSuccess(
-        string supplier,
-        string documentNumber,
-        int rows,
-        TimeSpan duration,
-        int stepNumber,
-        string stepLabel) =>
-        Write($"STEP_SUCCESS {stepNumber}/5 {stepLabel}", supplier, documentNumber, rows, duration, null, null);
-
-    public static void StepStarted(
-        string supplier,
-        string documentNumber,
-        int rows,
-        int stepNumber,
-        string stepLabel) =>
-        Write($"STEP_STARTED {stepNumber}/5 {stepLabel}", supplier, documentNumber, rows, TimeSpan.Zero, null, null);
+    /// <summary>One line of detail for the current run, e.g. what SAP showed after a step.</summary>
+    public static void Detail(string message)
+    {
+        var now = DateTime.Now;
+        Append(now, $"{now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+    }
 
     public static void Failure(string? supplier, string? documentNumber, int rows, TimeSpan duration, string error) =>
         Write("ERROR", supplier, documentNumber, rows, duration, error, null);
@@ -45,7 +35,6 @@ public static class AppLogger
         try
         {
             var now = DateTime.Now;
-            var file = Path.Combine(AppPaths.LogsDirectory, $"sap-helper-{now:yyyy-MM}.log");
             var text = new StringBuilder()
                 .AppendLine($"{now:yyyy-MM-dd HH:mm:ss.fff} {status}")
                 .AppendLine($"Supplier: {supplier ?? "-"}")
@@ -64,9 +53,22 @@ public static class AppLogger
             }
 
             text.AppendLine();
+            Append(now, text.ToString());
+        }
+        catch
+        {
+            // Logging must never interrupt SAP automation.
+        }
+    }
+
+    private static void Append(DateTime now, string text)
+    {
+        try
+        {
+            var file = Path.Combine(AppPaths.LogsDirectory, $"sap-helper-{now:yyyy-MM}.log");
             lock (Sync)
             {
-                File.AppendAllText(file, text.ToString(), Encoding.UTF8);
+                File.AppendAllText(file, text, Encoding.UTF8);
             }
         }
         catch

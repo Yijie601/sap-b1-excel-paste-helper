@@ -5,7 +5,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.1.0-beta.15"
+  !define APP_VERSION "0.2.0-beta.1"
 !endif
 
 !define APP_NAME "SAP B1 Excel Helper"
@@ -24,7 +24,7 @@ InstallDirRegKey HKCU "${APP_REGISTRY_KEY}" "InstallLocation"
 RequestExecutionLevel user
 BrandingText "SAP B1 Excel Helper"
 
-VIProductVersion "0.1.0.15"
+VIProductVersion "0.2.0.1"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
@@ -111,5 +111,5 @@ Section "Uninstall"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${APP_REGISTRY_KEY}"
 
-  ; Mappings, calibration, and logs under %LOCALAPPDATA%\SapB1ExcelHelper are preserved.
+  ; Remembered suppliers, hotkey settings, and logs under %LOCALAPPDATA%\SapB1ExcelHelper are preserved.
 SectionEnd

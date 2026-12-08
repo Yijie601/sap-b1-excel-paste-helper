@@ -31,7 +31,7 @@ The Excel supplier text goes into SAP's supplier **Name** field, the same as typ
 ### Safety checks
 
 - The run starts only when the active SAP window is a new A/P Invoice (Add mode). A saved invoice is never changed: the helper stops with **Nothing was changed**.
-- If that new invoice already has data (for example from a stopped run), the helper shows what it holds and asks whether to clear it. On **Yes** it uses SAP's own Data > Add (new document) to start an empty invoice in its place, then fills it. If SAP asks whether to continue without saving, click **Yes** in SAP. Answering **No** in either place fills nothing.
+- If that new invoice already has data (for example from a stopped run), the helper shows what it holds and asks whether to clear it. On **Yes** it does what you would do by hand with Ctrl+F then Ctrl+A: SAP's Data > Find empties the invoice, then Data > Add starts a new, empty one in its place (neither saves anything), and the helper fills it. If SAP asks whether to continue without saving, click **Yes** in SAP. Answering **No** in either place fills nothing.
 - After every field the helper checks that the A/P Invoice is still the active SAP window. If SAP opens a message or any other window, the helper stops and names it.
 - Each header field and each item row is read back and compared with Excel (amounts by value, so `SGD 297.54` equals `297.54`). The first difference stops the run with the row, column and both values.
 - Empty Excel item cells are skipped, so SAP keeps its own default (for example a default VAT Code or warehouse).

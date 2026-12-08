@@ -11,12 +11,14 @@ using SapB1ExcelHelper.Services.Sap;
 /// - Entering Item No. on the last row adds a new empty row and fills the VAT default.
 /// - Amount cells read back formatted ("SGD 7.50", "15.000000").
 /// - The VAT cell is a dropdown: it must be selected, not typed.
-/// - Data &gt; Add (new document) clears an unsaved invoice, optionally after SAP asks.
+/// - Data &gt; Find empties an unsaved invoice, optionally after SAP asks; Data &gt; Add
+///   is unavailable in Add mode (as on the company PC) and starts a new one from Find mode.
 /// - A column hidden by this PC's form settings cannot take values until shown.
 /// </summary>
 internal sealed class FakeSapUi : ISapUi
 {
     public const string InvoiceUid = "F_1";
+    public const int FindMode = 0;
     public const string ListUid = "F_LIST";
 
     public sealed record Supplier(string Code, string Name);
@@ -64,13 +66,22 @@ internal sealed class FakeSapUi : ISapUi
     /// <summary>Hidden columns SAP refuses to show.</summary>
     public HashSet<string> UnshowableColumns { get; } = new(StringComparer.Ordinal);
 
+    public bool FindDisabled { get; set; }
+
+    /// <summary>SAP ignores Data &gt; Find and keeps the data.</summary>
+    public bool FindKeepsData { get; set; }
+
+    /// <summary>Data &gt; Add is unavailable even in Find mode.</summary>
     public bool NewDocumentDisabled { get; set; }
 
-    /// <summary>SAP ignores Data &gt; Add and keeps the data.</summary>
-    public bool NewDocumentKeepsData { get; set; }
-
-    /// <summary>SAP asks "continue without saving?" before clearing an invoice with data.</summary>
+    /// <summary>SAP asks "continue without saving?" before emptying an invoice with data.</summary>
     public bool AskBeforeDiscard { get; set; }
+
+    /// <summary>Called after Data &gt; Find.</summary>
+    public Action? AfterFindMode { get; set; }
+
+    /// <summary>How many of the next header reads fail, as SAP can for a moment.</summary>
+    public int FailValueReads { get; set; }
 
     /// <summary>The "user" at SAP's question, called with the poll number.</summary>
     public Action<int>? WhileQuestionOpen { get; set; }
@@ -113,6 +124,7 @@ internal sealed class FakeSapUi : ISapUi
         if (discard)
         {
             ClearInvoice();
+            InvoiceMode = FindMode;
         }
     }
 
@@ -156,6 +168,12 @@ internal sealed class FakeSapUi : ISapUi
     public string GetValue(string formUid, string itemUid)
     {
         RequireInvoice(formUid);
+        if (FailValueReads > 0)
+        {
+            FailValueReads--;
+            throw new SapUiException("Form - Invalid Form");
+        }
+
         return Header.TryGetValue(itemUid, out var value) ? value : throw new SapUiException($"Item {itemUid} not found");
     }
 
@@ -284,27 +302,41 @@ internal sealed class FakeSapUi : ISapUi
         HiddenColumns.Remove(columnUid);
     }
 
+    public void EnterFindMode()
+    {
+        Operations.Add("find mode");
+        if (FindDisabled)
+        {
+            throw new SapUiException("SAP's \"Find\" menu (1281) is not available for this window");
+        }
+
+        if (!FindKeepsData)
+        {
+            if (HasData && AskBeforeDiscard)
+            {
+                QuestionOpen = true;
+                _questionPolls = 0;
+            }
+            else
+            {
+                ClearInvoice();
+                InvoiceMode = FindMode;
+            }
+        }
+
+        AfterFindMode?.Invoke();
+    }
+
     public void StartNewDocument()
     {
         Operations.Add("new document");
-        if (NewDocumentDisabled)
+        if (NewDocumentDisabled || InvoiceMode == ApInvoiceLayout.AddMode)
         {
             throw new SapUiException("SAP's \"Add\" menu (1282) is not available for this window");
         }
 
-        if (NewDocumentKeepsData)
-        {
-            return;
-        }
-
-        if (HasData && AskBeforeDiscard)
-        {
-            QuestionOpen = true;
-            _questionPolls = 0;
-            return;
-        }
-
         ClearInvoice();
+        InvoiceMode = ApInvoiceLayout.AddMode;
     }
 
     private void ClearInvoice()

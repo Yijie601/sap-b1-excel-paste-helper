@@ -17,8 +17,13 @@ internal sealed class SapUiApiClient : ISapUi, IDisposable
     private const string ConnectionString =
         "0030002C0030002C00530041005000420044005F00440061007400650076002C0050004C006F006D0056004900490056";
 
+    // Data > Find: switches the active document window to Find mode (empty).
+    // Not the window's own "Find" button (item 1 in Find mode), which searches.
+    private const string FindMenu = "1281";
+
     // Data > Add: switches the active document window to a new, empty document.
-    // Not the window's own "Add" button (item 1), which saves.
+    // Not the window's own "Add" button (item 1), which saves. Unavailable while
+    // the window is already a new document, so clearing goes through Find first.
     private const string NewDocumentMenu = "1282";
 
     private const int MatrixItemType = 127;
@@ -203,31 +208,35 @@ internal sealed class SapUiApiClient : ISapUi, IDisposable
             Specific(formUid, matrixUid).Columns.Item(columnUid).Visible = true;
         });
 
-    public void StartNewDocument() => Call("starting a new document", () =>
+    public void EnterFindMode() => Call("switching to Find mode", () => ActivateMenu(FindMenu));
+
+    public void StartNewDocument() => Call("starting a new document", () => ActivateMenu(NewDocumentMenu));
+
+    private void ActivateMenu(string menuUid)
     {
         dynamic menus = SapApplication.Menus;
-        if (!Convert.ToBoolean((object)menus.Exists(NewDocumentMenu), CultureInfo.InvariantCulture))
+        if (!Convert.ToBoolean((object)menus.Exists(menuUid), CultureInfo.InvariantCulture))
         {
-            throw new SapUiException($"SAP has no menu {NewDocumentMenu}");
+            throw new SapUiException($"SAP has no menu {menuUid}");
         }
 
-        dynamic menu = menus.Item(NewDocumentMenu);
-        var caption = Safe(() => Text((object)menu.String));
+        dynamic menu = menus.Item(menuUid);
+        var caption = Safe(() => Text((object)menu.String)).Replace("&", string.Empty, StringComparison.Ordinal);
         if (!Convert.ToBoolean((object)menu.Enabled, CultureInfo.InvariantCulture))
         {
-            throw new SapUiException($"SAP's \"{caption}\" menu ({NewDocumentMenu}) is not available for this window");
+            throw new SapUiException($"SAP's \"{caption}\" menu ({menuUid}) is not available for this window");
         }
 
         try
         {
-            SapApplication.ActivateMenuItem(NewDocumentMenu);
+            SapApplication.ActivateMenuItem(menuUid);
         }
         finally
         {
-            // The window may now be a different document.
+            // The window may now show a different document.
             ClearCache();
         }
-    });
+    }
 
     public void Dispose() => Disconnect();
 

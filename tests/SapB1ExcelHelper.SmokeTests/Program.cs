@@ -39,7 +39,8 @@ var tests = new List<(string Name, Action Run)>
     ("Refuses an A/P Invoice that already has data without writing", RefusesInvoiceWithData),
     ("Clears an unsaved invoice with data and fills it, when asked to", ClearsAndRefills),
     ("Fills nothing when SAP's question to discard is answered No", KeepsDataWhenSapAnswerIsNo),
-    ("Fills nothing when SAP cannot start a new document", StopsWhenSapCannotClear),
+    ("Fills nothing when SAP cannot clear the invoice", StopsWhenSapCannotClear),
+    ("Fills nothing when SAP stays in Find mode", StopsWhenSapStaysInFindMode),
     ("Never clears a saved invoice", NeverClearsSavedInvoice),
     ("Shows an item column hidden on this PC before filling", ShowsHiddenColumn),
     ("Fills nothing when a needed hidden column cannot be shown", StopsAtUnshowableColumn),
@@ -576,8 +577,10 @@ static void ClearsAndRefills()
     var progress = new ProgressLog<SapWriteProgress>();
     var result = Writer(asked, out _).Write(TwoRowInvoice(), progress, discardExisting: true);
     Equal(2, result.ItemRows);
-    Equal("new document", asked.Operations[0]);
-    Equal("set 54=COL33 PTE.LTD", asked.Operations[1]);
+    Equal("find mode", asked.Operations[0]);
+    Equal("new document", asked.Operations[1]);
+    Equal("set 54=COL33 PTE.LTD", asked.Operations[2]);
+    Equal(ApInvoiceLayout.AddMode, asked.InvoiceMode);
     Equal("COL26080630_F", asked.Header[ApInvoiceLayout.SupplierRef]);
     Equal("ITEM-1", asked.Rows[0]["1"]);
     Equal(3, asked.Rows.Count);
@@ -585,7 +588,8 @@ static void ClearsAndRefills()
 
     var silent = SapWithOldData();
     Equal(2, Writer(silent, out _).Write(TwoRowInvoice(), discardExisting: true).ItemRows);
-    Equal("new document", silent.Operations[0]);
+    Equal("find mode", silent.Operations[0]);
+    Equal("new document", silent.Operations[1]);
 }
 
 static void KeepsDataWhenSapAnswerIsNo()
@@ -600,21 +604,37 @@ static void KeepsDataWhenSapAnswerIsNo()
         }
     };
     Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP kept the old data");
-    True(sap.Operations.SequenceEqual(new[] { "new document" }), "Nothing may be filled into the old data.");
+    True(sap.Operations.SequenceEqual(new[] { "find mode" }), "Nothing may be filled into the old data.");
 
     var ignored = SapWithOldData();
-    ignored.NewDocumentKeepsData = true;
+    ignored.FindKeepsData = true;
     Throws<SapWriteException>(() => Writer(ignored, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP kept the old data");
     Equal(1, ignored.Operations.Count);
+
+    // A moment when SAP cannot be read must not pass for an empty invoice.
+    var unreadable = SapWithOldData();
+    unreadable.FindKeepsData = true;
+    unreadable.AfterFindMode = () => unreadable.FailValueReads = 1;
+    Throws<SapWriteException>(() => Writer(unreadable, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP kept the old data");
+    Equal(1, unreadable.Operations.Count);
 }
 
 static void StopsWhenSapCannotClear()
 {
     var sap = SapWithOldData();
-    sap.NewDocumentDisabled = true;
+    sap.FindDisabled = true;
     Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP could not clear this A/P Invoice");
     Equal("OLD-REF", sap.Header[ApInvoiceLayout.SupplierRef]);
     Equal(1, sap.Operations.Count);
+}
+
+static void StopsWhenSapStaysInFindMode()
+{
+    var sap = SapWithOldData();
+    sap.NewDocumentDisabled = true;
+    Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "Ctrl+A");
+    True(sap.Operations.SequenceEqual(new[] { "find mode", "new document" }), "Nothing may be filled in Find mode.");
+    Equal(FakeSapUi.FindMode, sap.InvoiceMode);
 }
 
 static void NeverClearsSavedInvoice()

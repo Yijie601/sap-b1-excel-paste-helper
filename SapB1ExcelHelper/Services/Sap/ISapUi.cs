@@ -58,8 +58,16 @@ public interface ISapUi
     void ShowColumn(string formUid, string matrixUid, string columnUid);
 
     /// <summary>
-    /// SAP's Data &gt; Add menu on the active window: starts a new, empty document.
-    /// It never saves; SAP may first ask whether to discard unsaved data.
+    /// SAP's Data &gt; Find menu (Ctrl+F) on the active window: switches the document
+    /// to Find mode, which empties it. It never saves or searches; SAP may first ask
+    /// whether to discard unsaved data.
+    /// </summary>
+    void EnterFindMode();
+
+    /// <summary>
+    /// SAP's Data &gt; Add menu (Ctrl+A) on the active window: starts a new, empty
+    /// document. It never saves. SAP offers it only when the window is not already
+    /// a new document (on the company PC it is unavailable in Add mode).
     /// </summary>
     void StartNewDocument();
 }

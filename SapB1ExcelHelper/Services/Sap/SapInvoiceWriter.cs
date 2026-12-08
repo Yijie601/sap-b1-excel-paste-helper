@@ -218,15 +218,45 @@ public sealed class SapInvoiceWriter
     }
 
     /// <summary>
-    /// Lets SAP replace the unsaved invoice with a new, empty one (Data &gt; Add),
-    /// waiting while the user answers SAP's "continue without saving?" question.
+    /// Lets SAP replace the unsaved invoice with a new, empty one, the way a user
+    /// would with Ctrl+F then Ctrl+A: Data &gt; Find empties it (SAP's Data &gt; Add
+    /// is unavailable while the window is already a new document), then Data &gt; Add
+    /// starts the new document. Waits while the user answers SAP's "continue
+    /// without saving?" question. Neither menu saves, and the window's own Find or
+    /// Add button is never pressed.
     /// </summary>
     private string ClearInvoice(TargetState target, IProgress<SapWriteProgress>? progress, CancellationToken cancellationToken)
     {
-        Log($"Target: the unsaved A/P Invoice has {target.Summary}; asking SAP for a new, empty document.");
+        Log($"Target: the unsaved A/P Invoice has {target.Summary}; asking SAP to empty it (Data > Find, then Data > Add).");
         progress?.Report(new SapWriteProgress(
             "Clearing the old data. If SAP asks whether to continue without saving, click Yes in SAP.",
             NeedsUser: true));
+        try
+        {
+            _sap.EnterFindMode();
+        }
+        catch (SapUiException exception)
+        {
+            Log($"Target: SAP could not switch to Find mode: {exception.Message}");
+            throw new SapWriteException(
+                $"SAP could not clear this A/P Invoice by itself ({exception.Message}). Close it without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.",
+                exception);
+        }
+
+        var emptied = WaitForInvoice(state => state.Form.Mode != ApInvoiceLayout.AddMode || !state.HasData, cancellationToken);
+        if (emptied.Form.Mode == ApInvoiceLayout.AddMode)
+        {
+            if (emptied.HasData)
+            {
+                throw new SapWriteException(
+                    $"SAP kept the old data ({emptied.Summary}): either SAP's question was answered No, or SAP does not clear it this way. Close the invoice without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.");
+            }
+
+            Log($"Target: SAP shows a new, empty A/P Invoice (window {emptied.Form.Uid}).");
+            return emptied.Form.Uid;
+        }
+
+        Log($"Target: the A/P Invoice is now empty in mode {emptied.Form.Mode} (Find); starting a new document.");
         try
         {
             _sap.StartNewDocument();
@@ -235,10 +265,40 @@ public sealed class SapInvoiceWriter
         {
             Log($"Target: SAP could not start a new document: {exception.Message}");
             throw new SapWriteException(
-                $"SAP could not clear this A/P Invoice by itself ({exception.Message}). Close it without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.",
+                $"SAP emptied the A/P Invoice but could not start a new one ({exception.Message}). In SAP choose Data > Add (Ctrl+A), then press the hotkey again. Nothing was filled.",
                 exception);
         }
 
+        var fresh = WaitForInvoice(state => state.Form.Mode == ApInvoiceLayout.AddMode && !state.HasData, cancellationToken);
+        if (fresh.Form.Mode != ApInvoiceLayout.AddMode)
+        {
+            throw new SapWriteException(
+                $"SAP did not switch the A/P Invoice back to a new document (it is in mode {fresh.Form.Mode}). In SAP choose Data > Add (Ctrl+A), then press the hotkey again. Nothing was filled.");
+        }
+
+        if (fresh.HasData)
+        {
+            throw new SapWriteException(
+                $"The new A/P Invoice SAP started already has data ({fresh.Summary}). Check SAP: the helper filled nothing.");
+        }
+
+        Log($"Target: SAP shows a new, empty A/P Invoice (window {fresh.Form.Uid}).");
+        return fresh.Form.Uid;
+    }
+
+    private sealed record InvoiceState(SapFormInfo Form, string Summary)
+    {
+        public bool HasData => Summary.Length > 0;
+    }
+
+    /// <summary>
+    /// Watches SAP's active window until it is the A/P Invoice and <paramref name="reached"/>
+    /// holds, or until the invoice has stayed in front without reaching it for
+    /// SupplierSettleTime; returns its last state either way. While another window is
+    /// in front (SAP's question, or SAP busy) it waits up to SupplierPickTimeout.
+    /// </summary>
+    private InvoiceState WaitForInvoice(Func<InvoiceState, bool> reached, CancellationToken cancellationToken)
+    {
         var onInvoiceFor = TimeSpan.Zero;
         var waitingFor = TimeSpan.Zero;
         string? questionTitle = null;
@@ -257,29 +317,20 @@ public sealed class SapInvoiceWriter
             }
             catch (SapUiException exception)
             {
+                // An invoice that could not be read is not taken for an empty one.
+                active = null;
                 Log($"Target: SAP did not answer ({exception.Message}); trying again.");
             }
 
-            if (active is { Type: ApInvoiceLayout.FormType, Mode: ApInvoiceLayout.AddMode })
+            if (active is { Type: ApInvoiceLayout.FormType })
             {
-                if (summary.Length == 0)
+                var state = new InvoiceState(active, summary);
+                if (reached(state) || onInvoiceFor >= _options.SupplierSettleTime)
                 {
-                    Log($"Target: SAP shows a new, empty A/P Invoice (window {active.Uid}).");
-                    return active.Uid;
-                }
-
-                if (onInvoiceFor >= _options.SupplierSettleTime)
-                {
-                    throw new SapWriteException(
-                        $"SAP kept the old data ({summary}): either SAP's question was answered No, or SAP does not clear it this way. Close the invoice without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.");
+                    return state;
                 }
 
                 waitingFor = TimeSpan.Zero;
-            }
-            else if (active is { Type: ApInvoiceLayout.FormType })
-            {
-                throw new SapWriteException(
-                    "While clearing, the A/P Invoice left Add mode. Check SAP: the helper filled nothing.");
             }
             else
             {

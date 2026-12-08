@@ -47,6 +47,7 @@ var tests = new List<(string Name, Action Run)>
     ("Forgets a remembered supplier code SAP no longer accepts", ForgetsRejectedRememberedSupplier),
     ("Continues when the supplier choice cannot be saved", ContinuesWhenChoiceCannotBeSaved),
     ("Stops when SAP opens a message in the middle of the items", StopsAtUnexpectedWindow),
+    ("Accepts a zero Unit Price that SAP shows as blank", AcceptsBlankZeroPrice),
     ("Stops when an item row reads back different from Excel", StopsAtItemMismatch),
     ("Stops when a header field reads back different from Excel", StopsAtHeaderMismatch),
     ("Stops when SAP rejects a VAT code", StopsAtRejectedVatCode),
@@ -256,6 +257,8 @@ static void ComparesSemanticVersions()
     True(stable > beta3, "A stable release should be newer than its prereleases.");
     True(nextMinorBeta > stable, "A newer minor prerelease should have a newer core version.");
     Equal("0.1.0-beta.3", beta3.ToString());
+    True(SemanticVersion.Parse("0.2.0-beta.1") > SemanticVersion.Parse("0.2.0-alpha.ci.35"),
+        "A CI test build must be offered the 0.2.0 beta release as an update.");
 }
 
 static void SelectsNewestUpdate()
@@ -424,7 +427,9 @@ static void ComparesSapValues()
     True(SapValueComparer.Matches(SapValueKind.Number, "", "SGD 99.00"), "An empty Excel cell leaves SAP's value alone.");
     True(!SapValueComparer.Matches(SapValueKind.Number, "7.5", "SGD 7.60"), "7.5 must not equal 7.60.");
     True(!SapValueComparer.Matches(SapValueKind.Number, "abc", "abc"), "Text in a number column must not pass.");
-    True(!SapValueComparer.Matches(SapValueKind.Number, "5", ""), "A number SAP did not show must not pass.");
+    True(SapValueComparer.Matches(SapValueKind.Number, "0", ""), "SAP shows a zero Unit Price as a blank cell.");
+    True(SapValueComparer.Matches(SapValueKind.Number, "0.00", " "), "A blank SAP amount is zero.");
+    True(!SapValueComparer.Matches(SapValueKind.Number, "5", ""), "A blank SAP amount must not pass for a nonzero Excel value.");
     True(SapValueComparer.Matches(SapValueKind.Text, "o-hw", " O-HW "), "Text compares without case and outer spaces.");
     True(!SapValueComparer.Matches(SapValueKind.Text, "O-HW", "O-HQ"), "Different text must not pass.");
     True(SapValueComparer.Matches(SapValueKind.Choice, "tx7", "TX7"), "VAT codes compare without case.");
@@ -701,6 +706,17 @@ static void StopsAtUnexpectedWindow()
     };
     Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice()), "SAP opened \"System Message\"");
     Equal("cell 2/11=2", sap.Operations[^1]);
+}
+
+static void AcceptsBlankZeroPrice()
+{
+    var sap = StandardSap();
+    sap.ShowCell = (row, column, shown) => column == "14" && shown == "SGD 0.00" ? string.Empty : shown;
+    var invoice = new ExcelClipboardParser().Parse(
+        Row("COL33 PTE.LTD", "03-08-2026", "COL26080630_F", "ITEM-1", "O-HW", "3", "", "0", "TX7", "", "", "", "S-HW"));
+    var result = Writer(sap, out _).Write(invoice);
+    Equal(1, result.ItemRows);
+    Equal(string.Empty, sap.Rows[0]["14"]);
 }
 
 static void StopsAtItemMismatch()

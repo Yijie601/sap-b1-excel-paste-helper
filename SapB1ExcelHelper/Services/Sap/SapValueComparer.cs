@@ -11,7 +11,8 @@ public static class SapValueComparer
     /// <summary>
     /// An empty Excel cell matches anything: SAP keeps or fills its own default.
     /// Numbers compare by value ("SGD 297.54" equals "297.54", "16.530000" equals
-    /// "16.53"); text compares without case and outer spaces.
+    /// "16.53"); SAP shows a zero Unit Price as a blank cell, so blank counts as 0.
+    /// Text compares without case and outer spaces.
     /// </summary>
     public static bool Matches(SapValueKind kind, string excelValue, string sapValue)
     {
@@ -25,7 +26,7 @@ public static class SapValueComparer
         if (kind == SapValueKind.Number)
         {
             var expectedNumber = ParseNumber(expected);
-            var actualNumber = ParseNumber(actual);
+            var actualNumber = actual.Length == 0 ? 0d : ParseNumber(actual);
             return expectedNumber is not null && actualNumber is not null &&
                    Math.Abs(expectedNumber.Value - actualNumber.Value) < NumberTolerance;
         }

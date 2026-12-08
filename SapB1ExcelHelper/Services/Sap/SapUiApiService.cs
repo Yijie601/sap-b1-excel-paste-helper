@@ -21,12 +21,15 @@ public sealed class SapUiApiService : IDisposable
     /// <summary>
     /// Fills the active, new A/P Invoice in SAP. Progress is reported on the
     /// caller's synchronization context when <paramref name="progress"/> is a
-    /// <see cref="Progress{T}"/> created on the UI thread.
+    /// <see cref="Progress{T}"/> created on the UI thread. An unsaved invoice that
+    /// already has data stops with <see cref="SapInvoiceHasDataException"/> unless
+    /// <paramref name="discardExisting"/> is true.
     /// </summary>
     public Task<SapWriteResult> WriteAsync(
         InvoiceClipboardData invoice,
         IProgress<SapWriteProgress>? progress,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        bool discardExisting = false) =>
         _worker.RunAsync(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -38,7 +41,7 @@ public sealed class SapUiApiService : IDisposable
                 {
                     Log = AppLogger.Detail
                 });
-                return writer.Write(invoice, progress, cancellationToken);
+                return writer.Write(invoice, progress, cancellationToken, discardExisting);
             }
             finally
             {

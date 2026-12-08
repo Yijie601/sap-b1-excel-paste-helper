@@ -32,6 +32,22 @@ public sealed class SapWriteException : Exception
     }
 }
 
+/// <summary>
+/// The active A/P Invoice is new (not saved) but already has data. Nothing was
+/// changed; the user may choose to clear it and fill it again.
+/// </summary>
+public sealed class SapInvoiceHasDataException : Exception
+{
+    public SapInvoiceHasDataException(string summary)
+        : base($"The A/P Invoice in SAP already has data ({summary}). Nothing was changed.")
+    {
+        Summary = summary;
+    }
+
+    /// <summary>What the invoice holds, e.g. "supplier VST007 STS SEAFOOD, 3 item row(s)".</summary>
+    public string Summary { get; }
+}
+
 public sealed class SapWriterOptions
 {
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
@@ -74,17 +90,35 @@ public sealed class SapInvoiceWriter
         _options = options ?? new SapWriterOptions();
     }
 
+    /// <param name="discardExisting">
+    /// When the new A/P Invoice already has (unsaved) data: false stops with
+    /// <see cref="SapInvoiceHasDataException"/>; true lets SAP start a new, empty
+    /// document in its place first. A saved invoice is never changed either way.
+    /// </param>
     public SapWriteResult Write(
         InvoiceClipboardData invoice,
         IProgress<SapWriteProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool discardExisting = false)
     {
         var stopwatch = Stopwatch.StartNew();
         cancellationToken.ThrowIfCancellationRequested();
 
         progress?.Report(new SapWriteProgress("Checking the SAP window..."));
-        var formUid = CheckTarget();
+        var target = InspectTarget();
+        var formUid = target.FormUid;
+        if (target.HasData)
+        {
+            if (!discardExisting)
+            {
+                throw new SapInvoiceHasDataException(target.Summary);
+            }
+
+            formUid = ClearInvoice(target, progress, cancellationToken);
+        }
+
         Log($"Target: new A/P Invoice, SAP window {formUid}.");
+        PrepareItemColumns(formUid, invoice);
 
         progress?.Report(new SapWriteProgress($"Supplier: {invoice.SupplierName}..."));
         var supplier = FillSupplier(formUid, invoice.SupplierName, progress, cancellationToken);
@@ -111,7 +145,12 @@ public sealed class SapInvoiceWriter
         return new SapWriteResult(stopwatch.Elapsed, invoice.Items.Count, supplier.Code, supplier.Name, supplier.Source);
     }
 
-    private string CheckTarget()
+    private sealed record TargetState(string FormUid, string Summary)
+    {
+        public bool HasData => Summary.Length > 0;
+    }
+
+    private TargetState InspectTarget()
     {
         SapFormInfo form;
         try
@@ -136,18 +175,202 @@ public sealed class SapInvoiceWriter
                 "The active A/P Invoice is not a new document. Open a new A/P Invoice, then press the hotkey again. Nothing was changed.");
         }
 
-        var supplierCode = _sap.GetValue(form.Uid, ApInvoiceLayout.SupplierCode).Trim();
-        var supplierName = _sap.GetValue(form.Uid, ApInvoiceLayout.SupplierName).Trim();
-        var supplierRef = _sap.GetValue(form.Uid, ApInvoiceLayout.SupplierRef).Trim();
-        var rowCount = _sap.GetRowCount(form.Uid, ApInvoiceLayout.ItemTable);
-        var firstItem = _sap.GetCellValue(form.Uid, ApInvoiceLayout.ItemTable, ApInvoiceLayout.ItemColumns[0].ColumnUid, 1).Trim();
-        if (supplierCode.Length > 0 || supplierName.Length > 0 || supplierRef.Length > 0 || rowCount != 1 || firstItem.Length > 0)
+        return new TargetState(form.Uid, DescribeData(form.Uid));
+    }
+
+    /// <summary>What a new A/P Invoice already holds; empty when it is blank.</summary>
+    private string DescribeData(string formUid)
+    {
+        var parts = new List<string>();
+        var supplier = $"{_sap.GetValue(formUid, ApInvoiceLayout.SupplierCode).Trim()} {_sap.GetValue(formUid, ApInvoiceLayout.SupplierName).Trim()}".Trim();
+        if (supplier.Length > 0)
         {
-            throw new SapWriteException(
-                "This A/P Invoice already has data. Open a new, empty A/P Invoice, then press the hotkey again. Nothing was changed.");
+            parts.Add($"supplier {supplier}");
         }
 
-        return form.Uid;
+        var supplierRef = _sap.GetValue(formUid, ApInvoiceLayout.SupplierRef).Trim();
+        if (supplierRef.Length > 0)
+        {
+            parts.Add($"Ref. No. {supplierRef}");
+        }
+
+        var itemNoColumn = ApInvoiceLayout.ItemColumns[0].ColumnUid;
+        var rowCount = _sap.GetRowCount(formUid, ApInvoiceLayout.ItemTable);
+        var filledRows = 0;
+        for (var row = 1; row <= rowCount; row++)
+        {
+            if (_sap.GetCellValue(formUid, ApInvoiceLayout.ItemTable, itemNoColumn, row).Trim().Length > 0)
+            {
+                filledRows++;
+            }
+        }
+
+        if (filledRows > 0)
+        {
+            parts.Add($"{filledRows} item row(s)");
+        }
+        else if (rowCount != 1)
+        {
+            parts.Add($"{rowCount} table row(s)");
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// Lets SAP replace the unsaved invoice with a new, empty one (Data &gt; Add),
+    /// waiting while the user answers SAP's "continue without saving?" question.
+    /// </summary>
+    private string ClearInvoice(TargetState target, IProgress<SapWriteProgress>? progress, CancellationToken cancellationToken)
+    {
+        Log($"Target: the unsaved A/P Invoice has {target.Summary}; asking SAP for a new, empty document.");
+        progress?.Report(new SapWriteProgress(
+            "Clearing the old data. If SAP asks whether to continue without saving, click Yes in SAP.",
+            NeedsUser: true));
+        try
+        {
+            _sap.StartNewDocument();
+        }
+        catch (SapUiException exception)
+        {
+            Log($"Target: SAP could not start a new document: {exception.Message}");
+            throw new SapWriteException(
+                $"SAP could not clear this A/P Invoice by itself ({exception.Message}). Close it without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.",
+                exception);
+        }
+
+        var onInvoiceFor = TimeSpan.Zero;
+        var waitingFor = TimeSpan.Zero;
+        string? questionTitle = null;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SapFormInfo? active = null;
+            var summary = string.Empty;
+            try
+            {
+                active = _sap.GetActiveForm();
+                if (active is { Type: ApInvoiceLayout.FormType, Mode: ApInvoiceLayout.AddMode })
+                {
+                    summary = DescribeData(active.Uid);
+                }
+            }
+            catch (SapUiException exception)
+            {
+                Log($"Target: SAP did not answer ({exception.Message}); trying again.");
+            }
+
+            if (active is { Type: ApInvoiceLayout.FormType, Mode: ApInvoiceLayout.AddMode })
+            {
+                if (summary.Length == 0)
+                {
+                    Log($"Target: SAP shows a new, empty A/P Invoice (window {active.Uid}).");
+                    return active.Uid;
+                }
+
+                if (onInvoiceFor >= _options.SupplierSettleTime)
+                {
+                    throw new SapWriteException(
+                        $"SAP kept the old data ({summary}): either SAP's question was answered No, or SAP does not clear it this way. Close the invoice without saving, open a new A/P Invoice, then press the hotkey again. Nothing was filled.");
+                }
+
+                waitingFor = TimeSpan.Zero;
+            }
+            else if (active is { Type: ApInvoiceLayout.FormType })
+            {
+                throw new SapWriteException(
+                    "While clearing, the A/P Invoice left Add mode. Check SAP: the helper filled nothing.");
+            }
+            else
+            {
+                // SAP's own question ("Unsaved data will be lost...") or SAP being busy.
+                if (active is not null && questionTitle is null)
+                {
+                    questionTitle = active.Title;
+                    Log($"Target: SAP shows \"{active.Title}\"; waiting for your answer.");
+                    LogList($"SAP window \"{active.Title}\"", active.Uid);
+                }
+
+                if (waitingFor >= _options.SupplierPickTimeout)
+                {
+                    throw new SapWriteException(
+                        $"SAP still shows \"{questionTitle ?? "another window"}\" after {Describe(_options.SupplierPickTimeout)}. Check SAP: the helper filled nothing.");
+                }
+
+                onInvoiceFor = TimeSpan.Zero;
+            }
+
+            _options.Sleep(_options.PollInterval, cancellationToken);
+            if (active is { Type: ApInvoiceLayout.FormType })
+            {
+                onInvoiceFor += _options.PollInterval;
+            }
+            else
+            {
+                waitingFor += _options.PollInterval;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The helper writes by SAP's column id, so the column order on screen does not
+    /// matter. A column this PC's form settings hide is shown for this window; if SAP
+    /// refuses, the run stops before writing anything.
+    /// </summary>
+    private void PrepareItemColumns(string formUid, InvoiceClipboardData invoice)
+    {
+        var unavailable = new List<string>();
+        foreach (var column in ApInvoiceLayout.ItemColumns)
+        {
+            if (!invoice.Items.Any(item => column.ExcelValue(item).Trim().Length > 0))
+            {
+                continue; // nothing to write there
+            }
+
+            try
+            {
+                var info = _sap.GetColumn(formUid, ApInvoiceLayout.ItemTable, column.ColumnUid);
+                if (info is null)
+                {
+                    unavailable.Add($"{column.Title} (SAP has no column {column.ColumnUid})");
+                    continue;
+                }
+
+                if (info.Visible)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _sap.ShowColumn(formUid, ApInvoiceLayout.ItemTable, column.ColumnUid);
+                }
+                catch (SapUiException exception)
+                {
+                    Log($"Columns: SAP did not show hidden column {column.Title} (\"{info.Title}\"): {exception.Message}");
+                }
+
+                if (_sap.GetColumn(formUid, ApInvoiceLayout.ItemTable, column.ColumnUid) is { Visible: true })
+                {
+                    Log($"Columns: {column.Title} (\"{info.Title}\") was hidden on this PC; shown for this invoice.");
+                }
+                else
+                {
+                    unavailable.Add($"{column.Title} (\"{info.Title}\")");
+                }
+            }
+            catch (SapUiException exception)
+            {
+                throw new SapWriteException(
+                    $"Could not read SAP's item column {column.Title}: {exception.Message}. Nothing was filled.", exception);
+            }
+        }
+
+        if (unavailable.Count > 0)
+        {
+            throw new SapWriteException(
+                $"SAP's item table on this PC hides {string.Join(", ", unavailable)}, and the helper could not show it. In the A/P Invoice, open Form Settings, tick Visible and Active for it under Table Format, then press the hotkey again. Nothing was filled.");
+        }
     }
 
     private (string Code, string Name, SupplierSource Source) FillSupplier(
@@ -397,7 +620,18 @@ public sealed class SapInvoiceWriter
         foreach (var column in ApInvoiceLayout.ItemColumns)
         {
             var expected = column.ExcelValue(item);
-            var shown = _sap.GetCellValue(formUid, ApInvoiceLayout.ItemTable, column.ColumnUid, row).Trim();
+            string shown;
+            try
+            {
+                shown = _sap.GetCellValue(formUid, ApInvoiceLayout.ItemTable, column.ColumnUid, row).Trim();
+            }
+            catch (SapUiException exception) when (expected.Trim().Length == 0)
+            {
+                // Excel leaves this column empty, and this PC may hide it: nothing to check.
+                shownValues.Add($"{column.Title}=<{exception.Message}>");
+                continue;
+            }
+
             shownValues.Add($"{column.Title}={shown}");
             if (!SapValueComparer.Matches(column.Kind, expected, shown))
             {

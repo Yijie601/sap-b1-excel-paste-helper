@@ -11,6 +11,8 @@ using SapB1ExcelHelper.Services.Sap;
 /// - Entering Item No. on the last row adds a new empty row and fills the VAT default.
 /// - Amount cells read back formatted ("SGD 7.50", "15.000000").
 /// - The VAT cell is a dropdown: it must be selected, not typed.
+/// - Data &gt; Add (new document) clears an unsaved invoice, optionally after SAP asks.
+/// - A column hidden by this PC's form settings cannot take values until shown.
 /// </summary>
 internal sealed class FakeSapUi : ISapUi
 {
@@ -57,6 +59,25 @@ internal sealed class FakeSapUi : ISapUi
     /// <summary>The "user" at SAP's supplier list, called with the poll number on each look at the active window.</summary>
     public Action<int>? WhileListOpen { get; set; }
 
+    public HashSet<string> HiddenColumns { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Hidden columns SAP refuses to show.</summary>
+    public HashSet<string> UnshowableColumns { get; } = new(StringComparer.Ordinal);
+
+    public bool NewDocumentDisabled { get; set; }
+
+    /// <summary>SAP ignores Data &gt; Add and keeps the data.</summary>
+    public bool NewDocumentKeepsData { get; set; }
+
+    /// <summary>SAP asks "continue without saving?" before clearing an invoice with data.</summary>
+    public bool AskBeforeDiscard { get; set; }
+
+    /// <summary>The "user" at SAP's question, called with the poll number.</summary>
+    public Action<int>? WhileQuestionOpen { get; set; }
+
+    public bool QuestionOpen { get; private set; }
+    private int _questionPolls;
+
     /// <summary>How many of the next looks at the active window fail, as SAP can for a moment.</summary>
     public int FailActiveFormReads { get; set; }
 
@@ -86,11 +107,29 @@ internal sealed class FakeSapUi : ISapUi
 
     public void CloseList() => ListOpen = false;
 
+    public void AnswerQuestion(bool discard)
+    {
+        QuestionOpen = false;
+        if (discard)
+        {
+            ClearInvoice();
+        }
+    }
+
+    public bool HasData =>
+        Header[ApInvoiceLayout.SupplierCode].Length > 0 || Header[ApInvoiceLayout.SupplierName].Length > 0 ||
+        Header[ApInvoiceLayout.SupplierRef].Length > 0 || Rows.Count != 1 || Rows[0]["1"].Length > 0;
+
     public SapFormInfo GetActiveForm()
     {
         if (ListOpen)
         {
             WhileListOpen?.Invoke(++_listPolls);
+        }
+
+        if (QuestionOpen)
+        {
+            WhileQuestionOpen?.Invoke(++_questionPolls);
         }
 
         if (FailActiveFormReads > 0)
@@ -102,6 +141,11 @@ internal sealed class FakeSapUi : ISapUi
         if (OtherWindow is not null)
         {
             return OtherWindow;
+        }
+
+        if (QuestionOpen)
+        {
+            return new SapFormInfo("F_MSG", "0", 1, "System Message");
         }
 
         return ListOpen
@@ -171,6 +215,7 @@ internal sealed class FakeSapUi : ISapUi
     public string GetCellValue(string formUid, string matrixUid, string columnUid, int row)
     {
         RequireCell(formUid, matrixUid, columnUid, row);
+        RequireVisible(columnUid);
         return Rows[row - 1][columnUid];
     }
 
@@ -178,6 +223,7 @@ internal sealed class FakeSapUi : ISapUi
     {
         RequireCell(formUid, matrixUid, columnUid, row);
         Operations.Add($"cell {row}/{columnUid}={value}");
+        RequireVisible(columnUid);
         var column = ApInvoiceLayout.ItemColumns.Single(item => item.ColumnUid == columnUid);
         if (column.Kind == SapValueKind.Choice)
         {
@@ -202,6 +248,7 @@ internal sealed class FakeSapUi : ISapUi
     {
         RequireCell(formUid, matrixUid, columnUid, row);
         Operations.Add($"select {row}/{columnUid}={value}");
+        RequireVisible(columnUid);
         if (!VatCodes.Contains(value))
         {
             throw new SapUiException($"Value \"{value}\" not found in the list");
@@ -215,6 +262,69 @@ internal sealed class FakeSapUi : ISapUi
         formUid == ListUid
             ? ListRows.Select((supplier, index) => $"{index + 1} | {supplier.Code} | {supplier.Name}").ToArray()
             : Array.Empty<string>();
+
+    public SapColumnInfo? GetColumn(string formUid, string matrixUid, string columnUid)
+    {
+        RequireInvoice(formUid);
+        RequireItemTable(matrixUid);
+        var column = ApInvoiceLayout.ItemColumns.SingleOrDefault(item => item.ColumnUid == columnUid);
+        return column is null ? null : new SapColumnInfo(column.Title, !HiddenColumns.Contains(columnUid));
+    }
+
+    public void ShowColumn(string formUid, string matrixUid, string columnUid)
+    {
+        RequireInvoice(formUid);
+        RequireItemTable(matrixUid);
+        Operations.Add($"show {columnUid}");
+        if (UnshowableColumns.Contains(columnUid))
+        {
+            throw new SapUiException("Item - Cannot change this column");
+        }
+
+        HiddenColumns.Remove(columnUid);
+    }
+
+    public void StartNewDocument()
+    {
+        Operations.Add("new document");
+        if (NewDocumentDisabled)
+        {
+            throw new SapUiException("SAP's \"Add\" menu (1282) is not available for this window");
+        }
+
+        if (NewDocumentKeepsData)
+        {
+            return;
+        }
+
+        if (HasData && AskBeforeDiscard)
+        {
+            QuestionOpen = true;
+            _questionPolls = 0;
+            return;
+        }
+
+        ClearInvoice();
+    }
+
+    private void ClearInvoice()
+    {
+        foreach (var key in Header.Keys.ToArray())
+        {
+            Header[key] = string.Empty;
+        }
+
+        Rows.Clear();
+        Rows.Add(NewRow());
+    }
+
+    private void RequireVisible(string columnUid)
+    {
+        if (HiddenColumns.Contains(columnUid))
+        {
+            throw new SapUiException("Item - The item is not visible");
+        }
+    }
 
     private void OpenList(IReadOnlyList<Supplier> rows)
     {

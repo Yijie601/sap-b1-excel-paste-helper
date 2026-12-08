@@ -3,6 +3,9 @@ namespace SapB1ExcelHelper.Services.Sap;
 /// <summary>The SAP window that currently has focus inside SAP Business One.</summary>
 public sealed record SapFormInfo(string Uid, string Type, int Mode, string Title);
 
+/// <summary>One column of an item table, as this PC's SAP form settings show it.</summary>
+public sealed record SapColumnInfo(string Title, bool Visible);
+
 /// <summary>An error SAP returned for one UI API call, for example "Form - Bad Value".</summary>
 public sealed class SapUiException : Exception
 {
@@ -47,4 +50,16 @@ public interface ISapUi
 
     /// <summary>Describes the rows a list window shows, for the log. Never throws.</summary>
     IReadOnlyList<string> DescribeList(string formUid);
+
+    /// <summary>The table's column with this id, or null when the table has none.</summary>
+    SapColumnInfo? GetColumn(string formUid, string matrixUid, string columnUid);
+
+    /// <summary>Shows a hidden column in this open window only (not in the saved form settings).</summary>
+    void ShowColumn(string formUid, string matrixUid, string columnUid);
+
+    /// <summary>
+    /// SAP's Data &gt; Add menu on the active window: starts a new, empty document.
+    /// It never saves; SAP may first ask whether to discard unsaved data.
+    /// </summary>
+    void StartNewDocument();
 }

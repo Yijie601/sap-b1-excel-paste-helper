@@ -17,6 +17,10 @@ internal sealed class SapUiApiClient : ISapUi, IDisposable
     private const string ConnectionString =
         "0030002C0030002C00530041005000420044005F00440061007400650076002C0050004C006F006D0056004900490056";
 
+    // Data > Add: switches the active document window to a new, empty document.
+    // Not the window's own "Add" button (item 1), which saves.
+    private const string NewDocumentMenu = "1282";
+
     private const int MatrixItemType = 127;
     private const int MaxListRows = 10;
     private const int MaxListColumns = 5;
@@ -174,6 +178,56 @@ internal sealed class SapUiApiClient : ISapUi, IDisposable
 
         return lines;
     }
+
+    public SapColumnInfo? GetColumn(string formUid, string matrixUid, string columnUid) =>
+        Call($"reading column {columnUid}", () =>
+        {
+            dynamic column;
+            try
+            {
+                column = Specific(formUid, matrixUid).Columns.Item(columnUid);
+            }
+            catch (COMException exception) when (!DisconnectedErrors.Contains(exception.ErrorCode))
+            {
+                return null; // SAP: no column with this id
+            }
+
+            return new SapColumnInfo(
+                Safe(() => Text((object)column.Title)),
+                Convert.ToBoolean((object)column.Visible, CultureInfo.InvariantCulture));
+        });
+
+    public void ShowColumn(string formUid, string matrixUid, string columnUid) =>
+        Call($"showing column {columnUid}", () =>
+        {
+            Specific(formUid, matrixUid).Columns.Item(columnUid).Visible = true;
+        });
+
+    public void StartNewDocument() => Call("starting a new document", () =>
+    {
+        dynamic menus = SapApplication.Menus;
+        if (!Convert.ToBoolean((object)menus.Exists(NewDocumentMenu), CultureInfo.InvariantCulture))
+        {
+            throw new SapUiException($"SAP has no menu {NewDocumentMenu}");
+        }
+
+        dynamic menu = menus.Item(NewDocumentMenu);
+        var caption = Safe(() => Text((object)menu.String));
+        if (!Convert.ToBoolean((object)menu.Enabled, CultureInfo.InvariantCulture))
+        {
+            throw new SapUiException($"SAP's \"{caption}\" menu ({NewDocumentMenu}) is not available for this window");
+        }
+
+        try
+        {
+            SapApplication.ActivateMenuItem(NewDocumentMenu);
+        }
+        finally
+        {
+            // The window may now be a different document.
+            ClearCache();
+        }
+    });
 
     public void Dispose() => Disconnect();
 

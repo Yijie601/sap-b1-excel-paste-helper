@@ -37,6 +37,13 @@ var tests = new List<(string Name, Action Run)>
     ("Fills header and items in order, reads back, never clicks Add", FillsInvoiceInOrder),
     ("Refuses a window that is not a new A/P Invoice without writing", RefusesWrongWindow),
     ("Refuses an A/P Invoice that already has data without writing", RefusesInvoiceWithData),
+    ("Clears an unsaved invoice with data and fills it, when asked to", ClearsAndRefills),
+    ("Fills nothing when SAP's question to discard is answered No", KeepsDataWhenSapAnswerIsNo),
+    ("Fills nothing when SAP cannot start a new document", StopsWhenSapCannotClear),
+    ("Never clears a saved invoice", NeverClearsSavedInvoice),
+    ("Shows an item column hidden on this PC before filling", ShowsHiddenColumn),
+    ("Fills nothing when a needed hidden column cannot be shown", StopsAtUnshowableColumn),
+    ("Leaves hidden columns alone when Excel has nothing for them", IgnoresUnneededHiddenColumn),
     ("Waits for the user's pick in SAP's supplier list and remembers it", WaitsForSupplierPick),
     ("Uses a remembered supplier code without opening SAP's list", UsesRememberedSupplier),
     ("Stops before the Posting Date when SAP's list is closed without a pick", StopsWhenListClosed),
@@ -530,9 +537,121 @@ static void RefusesInvoiceWithData()
 
     foreach (var sap in new[] { withRef, withItem, withRows, withSupplier })
     {
-        Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice()), "already has data");
+        Throws<SapInvoiceHasDataException>(() => Writer(sap, out _).Write(TwoRowInvoice()), "already has data");
         Equal(0, sap.Operations.Count);
     }
+}
+
+static FakeSapUi SapWithOldData()
+{
+    var sap = StandardSap();
+    sap.Header[ApInvoiceLayout.SupplierRef] = "OLD-REF";
+    sap.Rows[0]["1"] = "ITEM-OLD";
+    sap.Rows.Add(FakeSapUi.NewRow());
+    return sap;
+}
+
+static void ClearsAndRefills()
+{
+    var asked = SapWithOldData();
+    try
+    {
+        Writer(asked, out _).Write(TwoRowInvoice());
+        throw new InvalidOperationException("Expected SapInvoiceHasDataException.");
+    }
+    catch (SapInvoiceHasDataException hasData)
+    {
+        Equal("Ref. No. OLD-REF, 1 item row(s)", hasData.Summary);
+    }
+
+    Equal(0, asked.Operations.Count);
+    asked.AskBeforeDiscard = true;
+    asked.WhileQuestionOpen = poll =>
+    {
+        if (poll == 2)
+        {
+            asked.AnswerQuestion(true);
+        }
+    };
+    var progress = new ProgressLog<SapWriteProgress>();
+    var result = Writer(asked, out _).Write(TwoRowInvoice(), progress, discardExisting: true);
+    Equal(2, result.ItemRows);
+    Equal("new document", asked.Operations[0]);
+    Equal("set 54=COL33 PTE.LTD", asked.Operations[1]);
+    Equal("COL26080630_F", asked.Header[ApInvoiceLayout.SupplierRef]);
+    Equal("ITEM-1", asked.Rows[0]["1"]);
+    Equal(3, asked.Rows.Count);
+    True(progress.Items.Any(item => item.NeedsUser), "The user should be told to answer SAP's question.");
+
+    var silent = SapWithOldData();
+    Equal(2, Writer(silent, out _).Write(TwoRowInvoice(), discardExisting: true).ItemRows);
+    Equal("new document", silent.Operations[0]);
+}
+
+static void KeepsDataWhenSapAnswerIsNo()
+{
+    var sap = SapWithOldData();
+    sap.AskBeforeDiscard = true;
+    sap.WhileQuestionOpen = poll =>
+    {
+        if (poll == 2)
+        {
+            sap.AnswerQuestion(false);
+        }
+    };
+    Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP kept the old data");
+    True(sap.Operations.SequenceEqual(new[] { "new document" }), "Nothing may be filled into the old data.");
+
+    var ignored = SapWithOldData();
+    ignored.NewDocumentKeepsData = true;
+    Throws<SapWriteException>(() => Writer(ignored, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP kept the old data");
+    Equal(1, ignored.Operations.Count);
+}
+
+static void StopsWhenSapCannotClear()
+{
+    var sap = SapWithOldData();
+    sap.NewDocumentDisabled = true;
+    Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "SAP could not clear this A/P Invoice");
+    Equal("OLD-REF", sap.Header[ApInvoiceLayout.SupplierRef]);
+    Equal(1, sap.Operations.Count);
+}
+
+static void NeverClearsSavedInvoice()
+{
+    var sap = SapWithOldData();
+    sap.InvoiceMode = 1;
+    Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice(), discardExisting: true), "not a new document");
+    Equal(0, sap.Operations.Count);
+}
+
+static void ShowsHiddenColumn()
+{
+    var sap = StandardSap();
+    sap.HiddenColumns.Add("2004");
+    var result = Writer(sap, out var log).Write(TwoRowInvoice());
+    Equal(2, result.ItemRows);
+    Equal("show 2004", sap.Operations[0]);
+    Equal("set 54=COL33 PTE.LTD", sap.Operations[1]);
+    Equal("O-HW", sap.Rows[1]["2004"]);
+    True(log.Any(line => line.Contains("was hidden on this PC", StringComparison.Ordinal)), "Showing a column should be logged.");
+}
+
+static void StopsAtUnshowableColumn()
+{
+    var sap = StandardSap();
+    sap.HiddenColumns.Add("2004");
+    sap.UnshowableColumns.Add("2004");
+    Throws<SapWriteException>(() => Writer(sap, out _).Write(TwoRowInvoice()), "hides Outlets/Location");
+    True(sap.Operations.SequenceEqual(new[] { "show 2004" }), "Nothing may be filled when a needed column is hidden.");
+}
+
+static void IgnoresUnneededHiddenColumn()
+{
+    var sap = StandardSap();
+    sap.HiddenColumns.Add("2002"); // Department: empty in this Excel row
+    Equal(1, Writer(sap, out _).Write(ExampleInvoice()).ItemRows);
+    True(!sap.Operations.Contains("show 2002"), "A column Excel does not fill must stay as the user set it.");
 }
 
 static void WaitsForSupplierPick()

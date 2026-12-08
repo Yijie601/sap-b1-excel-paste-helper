@@ -30,13 +30,18 @@ The Excel supplier text goes into SAP's supplier **Name** field, the same as typ
 
 ### Safety checks
 
-- The run starts only when the active SAP window is an A/P Invoice in Add mode with no supplier, no Supplier Ref. No. and no item rows. Otherwise it stops with **Nothing was changed**.
+- The run starts only when the active SAP window is a new A/P Invoice (Add mode). A saved invoice is never changed: the helper stops with **Nothing was changed**.
+- If that new invoice already has data (for example from a stopped run), the helper shows what it holds and asks whether to clear it. On **Yes** it uses SAP's own Data > Add (new document) to start an empty invoice in its place, then fills it. If SAP asks whether to continue without saving, click **Yes** in SAP. Answering **No** in either place fills nothing.
 - After every field the helper checks that the A/P Invoice is still the active SAP window. If SAP opens a message or any other window, the helper stops and names it.
 - Each header field and each item row is read back and compared with Excel (amounts by value, so `SGD 297.54` equals `297.54`). The first difference stops the run with the row, column and both values.
 - Empty Excel item cells are skipped, so SAP keeps its own default (for example a default VAT Code or warehouse).
 - Choose **Stop** from the tray menu to cancel at the next field. The invoice stays partly filled; check it or close it without adding. A SAP call that is already waiting for SAP finishes first.
 - If a remembered supplier code is no longer accepted by SAP, the helper forgets it, so SAP's list opens again next time.
 - The helper never clicks SAP **Add** or **Update**.
+
+### Different column layouts on other PCs
+
+The helper writes every value into its SAP column by the column's internal id, not by position, so a different column order in the A/P Invoice item table on a colleague's PC does not matter. If a column the Excel copy needs is hidden by that PC's form settings, the helper shows it in the open invoice (the saved form settings stay as they are). If SAP does not allow that, the helper stops before writing anything and names the column to turn on under **Form Settings > Table Format** (Visible and Active). Hidden columns that the Excel copy leaves empty are left alone.
 
 ### Administrator level
 

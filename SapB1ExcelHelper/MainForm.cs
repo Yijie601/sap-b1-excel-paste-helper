@@ -379,7 +379,27 @@ public sealed class MainForm : Form
 
             AppLogger.Detail(
                 $"RUN {invoice.DocumentNumber}: supplier \"{invoice.SupplierName}\", {invoice.Items.Count} item row(s), date {invoice.SapDate}");
-            var result = await _sapService.WriteAsync(invoice, progress, cancellation.Token);
+            SapWriteResult result;
+            try
+            {
+                result = await _sapService.WriteAsync(invoice, progress, cancellation.Token);
+            }
+            catch (SapInvoiceHasDataException hasData)
+            {
+                AppLogger.Detail($"RUN {invoice.DocumentNumber}: {hasData.Message}");
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
+
+                if (!ConfirmClear(hasData.Summary))
+                {
+                    SetStopped("Not filled: the A/P Invoice in SAP already has data. Open a new one, or press the hotkey again to clear it.");
+                    return;
+                }
+
+                result = await _sapService.WriteAsync(invoice, progress, cancellation.Token, discardExisting: true);
+            }
             AppLogger.Success(invoice.SupplierName, invoice.DocumentNumber, result.ItemRows, result.Duration);
             _lastFilledDocument = invoice.DocumentNumber;
             _lastFilledAt = DateTime.Now;
@@ -572,6 +592,15 @@ public sealed class MainForm : Form
             MessageBoxDefaultButton.Button2);
         return answer == DialogResult.Yes;
     }
+
+    private static bool ConfirmClear(string summary) => MessageBox.Show(
+        $"The A/P Invoice in SAP already has data: {summary}.\r\n\r\n" +
+        "Clear it and fill it again from Excel? It has not been added, so nothing saved changes. " +
+        "If SAP then asks whether to continue without saving, click Yes in SAP.",
+        "Clear the A/P Invoice?",
+        MessageBoxButtons.YesNo,
+        MessageBoxIcon.Question,
+        MessageBoxDefaultButton.Button2) == DialogResult.Yes;
 
     private void SetReady(InvoiceClipboardData invoice, string? detail = null)
     {

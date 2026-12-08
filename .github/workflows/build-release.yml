@@ -30,7 +30,8 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             $version = $env:GITHUB_REF_NAME.Substring(1)
           } else {
-            $version = "0.1.0-ci.$env:GITHUB_RUN_NUMBER"
+            # Test builds sort below the coming 0.2.0-beta release, so the in-app update offers it.
+            $version = "0.2.0-alpha.ci.$env:GITHUB_RUN_NUMBER"
           }
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
 

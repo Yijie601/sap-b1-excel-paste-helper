@@ -9,9 +9,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>SapB1ExcelHelper</AssemblyName>
     <RootNamespace>SapB1ExcelHelper</RootNamespace>
-    <Version>0.1.0-beta.15</Version>
+    <Version>0.2.0-beta.1</Version>
     <Authors>Yijie601</Authors>
-    <Description>Fast clipboard-to-SAP Business One AP Invoice helper.</Description>
+    <Description>Fills a new SAP Business One A/P Invoice from copied Excel rows through the SAP UI API.</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

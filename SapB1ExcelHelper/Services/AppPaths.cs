@@ -8,7 +8,7 @@ public static class AppPaths
 
     public static string ConfigDirectory { get; } = Path.Combine(DataDirectory, "Config");
     public static string LogsDirectory { get; } = Path.Combine(DataDirectory, "Logs");
-    public static string CalibrationFile { get; } = Path.Combine(ConfigDirectory, "calibration.json");
+    public static string SupplierChoicesFile { get; } = Path.Combine(ConfigDirectory, "supplier_choices.json");
     public static string HotkeySettingsFile { get; } = Path.Combine(ConfigDirectory, "hotkey.json");
     public static string UpdateStateFile { get; } = Path.Combine(ConfigDirectory, "update_state.json");
 

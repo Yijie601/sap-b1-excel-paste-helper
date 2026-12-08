@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0-beta.1
+
+- Rewritten to fill SAP through the SAP Business One UI API instead of mouse clicks, keystrokes and the clipboard. No calibration, no coordinates, and SAP does not need to stay in front.
+- Starts only when the active SAP window is a new, empty A/P Invoice; otherwise it stops without changing anything.
+- Supplier: the Excel supplier text goes into the Name field and SAP picks the supplier whose name starts with it. When several suppliers match, SAP's list opens; choose one there and the helper continues by itself and remembers the choice for that supplier text. **Remembered Suppliers** shows and forgets these choices (`Config\supplier_choices.json`).
+- Posting Date, Supplier Ref. No. and Remarks are set directly; item rows are filled cell by cell (the VAT Code is selected from its list). Every header field and item row is read back and compared with Excel; the run stops at the first difference, popup, or SAP error and says where.
+- A new A/P Invoice that already has unsaved data is not overwritten: the helper shows what it holds and asks; on Yes, SAP's Data > Find empties it and Data > Add starts a new one (like Ctrl+F, Ctrl+A; SAP offers Data > Add only outside Add mode), then the helper fills it. Saved invoices are never changed.
+- Values go into SAP columns by id, so a different column order on another PC does not matter. A needed column hidden by that PC's form settings is shown for the open invoice; if SAP refuses, the run stops before writing and names the column.
+- Never clicks Add or Update. Stopping (tray **Stop**) leaves a partly filled invoice to check. Filling the same Document Number again after a successful fill asks first, to avoid duplicate invoices; Exit during a run asks before stopping.
+- The helper must run with the same administrator level as SAP (normally both not elevated); the error message says which side differs.
+- Removed calibration, coordinate input, clipboard paste and restore. The old `calibration.json` is ignored.
+- Smoke tests now drive the invoice writer against a simulated SAP: order of writes, refusals, supplier list pick and memory, cancellation, popups, read-back differences and missing rows.
+
 ## 0.1.0-beta.15
 
 - Replaced synchronous clipboard sleeps with bounded asynchronous retries (up to eight seconds); native reads/writes run off the UI thread, with one shared pending read for delayed Excel rendering.
